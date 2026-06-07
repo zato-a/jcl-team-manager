@@ -54,3 +54,51 @@ export interface ScheduleMatch {
   location: string
   isPlayoff?: boolean
 }
+
+// =========================================
+// シーズン運用（v2）
+// =========================================
+
+/** 1チームの現役シーズン状態 */
+export interface ActiveTeam {
+  team: Team
+  rosterIds: string[]   // playerPool への参照、最大 ROSTER_MAX 人
+  lineups: Lineup[]
+  seasonName: string    // 例: "2026 Div1"。スケジュールPDFから抽出 or 年度推定
+}
+
+/** シーズン終了時のスナップショット（読み取り専用） */
+export interface ArchivedSeason {
+  id: string
+  archivedAt: string    // ISO timestamp
+  seasonName: string
+  team: Team
+  players: Player[]     // 参照ではなくスナップショット（プール側変更で過去が変わらないように）
+  rosterIds: string[]
+  lineups: Lineup[]
+  schedule: ScheduleMatch[]
+  settings: AppSettings
+}
+
+/** 1ロスター上限 */
+export const ROSTER_MAX = 8
+
+// =========================================
+// 永続化キー（v2 で名前空間分け）
+// =========================================
+export const STORAGE_KEYS = {
+  schemaVersion: 'jcl:schema_version',
+  pool:          'jcl:v2:pool',
+  active:        'jcl:v2:active',
+  archives:      'jcl:v2:archives',
+  settings:      'jcl:v2:settings',
+  // 互換キー（マイグレーション元）
+  v1Players:  'jcl:players',
+  v1Lineups:  'jcl:lineups',
+  v1Settings: 'jcl:settings',
+  v1Team:     'jcl:team',
+  schedule:   'jcl:custom_schedule',
+} as const
+
+export const SCHEMA_VERSION = 2
+
