@@ -502,6 +502,7 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         <p className="text-xs text-slate-500">スケジュールPDFを読み込んで更新できます。</p>
         <ScheduleImport
           team={store.team}
+          store={store}
           onTeamRegistered={t => store.setTeam(t)}
           onLeagueName={name => {
             setLeagueName(name)
