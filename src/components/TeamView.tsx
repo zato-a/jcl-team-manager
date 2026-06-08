@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import type { Player } from '../types'
+import { ROSTER_MAX } from '../types'
 import type { Store } from '../store/useStore'
 import { getMatchesForTeam, getAllMatchesForTeam, COLOR_PALETTE } from '../data/schedule'
 import { PlayerModal } from './PlayerModal'
 import { LineupSelector } from './LineupSelector'
 import { TeamHelpModal } from './HelpModal'
+import { RosterPicker } from './RosterPicker'
 import { calcFargoTotal, calcPenalty } from '../store/useStore'
 
 interface Props {
@@ -20,14 +22,16 @@ function getDisplayFrom(dateISO: string): string {
 }
 
 export function TeamView({ store }: Props) {
-  const [showAddPlayer, setShowAddPlayer] = useState(false)
+  const [showRosterPicker, setShowRosterPicker] = useState(false)
   const [editingPlayer, setEditingPlayer] = useState<Player | undefined>()
   const [lineupMatchId, setLineupMatchId] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
 
-  const { team, players, settings } = store
+  const { team, players, settings, rosterIds } = store
   const teamColor = team ? COLOR_PALETTE[team.colorIndex % COLOR_PALETTE.length] : null
   const playerCardBg = teamColor ? teamColor.cardBg : 'bg-slate-700/50 border-slate-600'
+  const rosterCount = rosterIds.length
+  const isOverRoster = rosterCount > ROSTER_MAX
   // 通常試合（プレーオフ除く）：出場回数・残り試合計算用
   const regularMatches = team ? getMatchesForTeam(team.name) : []
   // 全試合（プレーオフ含む）：ラインナップ表示用
@@ -58,7 +62,10 @@ export function TeamView({ store }: Props) {
       <section>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-base font-semibold text-slate-300">
-            登録選手 <span className="text-slate-500 font-normal">({players.length}名)</span>
+            登録選手{' '}
+            <span className={`font-normal ${isOverRoster ? 'text-red-400' : 'text-slate-500'}`}>
+              ({rosterCount}/{ROSTER_MAX})
+            </span>
             {allMatches.length > 0 && (
               <span className="ml-2 text-xs font-normal text-slate-500">
                 残り<span className={remaining === 0 ? 'text-red-400' : 'text-slate-400'}>{remaining}</span>/{regularMatches.length}試合
@@ -70,11 +77,16 @@ export function TeamView({ store }: Props) {
           </h2>
           <button
             className="text-sm px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 transition-colors"
-            onClick={() => setShowAddPlayer(true)}
+            onClick={() => setShowRosterPicker(true)}
           >
             + 選手追加
           </button>
         </div>
+        {isOverRoster && (
+          <div className="mb-3 px-3 py-2 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
+            ロスター上限（{ROSTER_MAX}人）を{rosterCount - ROSTER_MAX}人超過しています。「+ 選手追加」から削除してください。
+          </div>
+        )}
 
         {players.length === 0 ? (
           <div className="text-center py-8 text-slate-500 border border-dashed border-slate-700 rounded-xl">
@@ -118,10 +130,10 @@ export function TeamView({ store }: Props) {
                         <button
                           className="text-red-500 hover:text-red-400 text-xs px-2 py-1 hover:bg-red-950/30 rounded-lg transition-colors"
                           onClick={() => {
-                            if (confirm(`${p.name}を削除しますか？`)) store.deletePlayer(p.id)
+                            if (confirm(`${p.name}をロスターから外しますか？\nプールには残ります。`)) store.removeFromRoster(p.id)
                           }}
                         >
-                          削除
+                          外す
                         </button>
                       </div>
                     </div>
@@ -258,14 +270,14 @@ export function TeamView({ store }: Props) {
       </section>
 
       {/* ====== モーダル ====== */}
-      {(showAddPlayer || editingPlayer) && (
+      {showRosterPicker && (
+        <RosterPicker store={store} onClose={() => setShowRosterPicker(false)} />
+      )}
+      {editingPlayer && (
         <PlayerModal
           player={editingPlayer}
-          onSave={editingPlayer
-            ? p => store.updatePlayer({ ...editingPlayer, ...p })
-            : p => store.addPlayer(p)
-          }
-          onClose={() => { setShowAddPlayer(false); setEditingPlayer(undefined) }}
+          onSave={p => store.updatePlayer({ ...editingPlayer, ...p })}
+          onClose={() => setEditingPlayer(undefined)}
         />
       )}
 
