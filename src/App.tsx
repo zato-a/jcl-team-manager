@@ -2,10 +2,11 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import QRCode from 'qrcode'
 import { useStore } from './store/useStore'
 import { COLOR_PALETTE, loadCustomSchedule } from './data/schedule'
-import type { Team, AppSettings } from './types'
+import type { Team, AppSettings, Player } from './types'
 import { TeamView } from './components/TeamView'
 import { ScheduleView } from './components/ScheduleView'
 import { ScheduleImport } from './components/ScheduleImport'
+import { PlayerModal } from './components/PlayerModal'
 import {
   HelpSetupGuide, HelpTeamManage, HelpRules,
   HelpScheduleImport, HelpBackup,
@@ -487,6 +488,12 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         </button>
       </div>
 
+      {/* ====== シーズン管理 ====== */}
+      <SeasonManagementSection store={store} />
+
+      {/* ====== 選手プール管理 ====== */}
+      <PoolManagementSection store={store} />
+
       {/* ====== スケジュールインポート ====== */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-4">
         <h3 className="text-sm font-semibold text-slate-300 flex items-center">
@@ -499,6 +506,8 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
           onLeagueName={name => {
             setLeagueName(name)
             store.setSettings({ ...store.settings, leagueName: name.trim() })
+            // シーズン名もアクティブチームに反映
+            store.updateActiveTeam({ seasonName: name.trim() })
           }}
           onSaved={() => {
             sessionStorage.setItem('jcl:activeTab', 'settings')
@@ -507,34 +516,56 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         />
       </div>
 
-      {/* ====== バックアップ・共有 ====== */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      {/* ====== データ共有 ====== */}
+      <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-4">
         <h3 className="text-sm font-semibold text-slate-300 flex items-center">
-          データのバックアップ・共有<HelpBtn section="backup" />
+          データ共有<HelpBtn section="backup" />
         </h3>
-        <p className="text-xs text-slate-500">データをJSONファイルとしてエクスポートし、チームメンバーと共有できます。</p>
-        {exportedAt && (
-          <p className="text-xs text-slate-500">
-            最終エクスポート: {new Date(exportedAt).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+
+        {/* 全データ */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h4 className="text-xs font-semibold text-slate-400">全データ</h4>
+            <span className="text-[10px] text-slate-600">プール + チーム + アーカイブ + 設定</span>
+          </div>
+          {exportedAt && (
+            <p className="text-[11px] text-slate-500">
+              最終エクスポート: {new Date(exportedAt).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            </p>
+          )}
+          <div className="flex gap-2 flex-wrap">
+            <button
+              onClick={exportData}
+              className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
+            >
+              📥 エクスポート
+            </button>
+            <label className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm cursor-pointer">
+              📤 インポート
+              <input type="file" accept=".json" className="hidden" onChange={importData} />
+            </label>
+          </div>
+        </div>
+
+        <div className="border-t border-slate-700/60" />
+
+        {/* 現在のチーム */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h4 className="text-xs font-semibold text-slate-400">現在のチーム情報</h4>
+            <span className="text-[10px] text-slate-600">チーム + ロスター + 今季ラインナップ</span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            チームメンバーと共有・統合する用途。詳細は Phase 3 で QR チーム共有に対応します。
           </p>
-        )}
-        <div className="flex gap-2 flex-wrap">
-          <button
-            onClick={exportData}
-            className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
-          >
-            📥 エクスポート
-          </button>
-          <label className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm cursor-pointer">
-            📤 インポート
-            <input type="file" accept=".json" className="hidden" onChange={importData} />
-          </label>
-          <button
-            onClick={showQR}
-            className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
-          >
-            📱 QRコード
-          </button>
+          <div className="flex gap-2 flex-wrap">
+            <button
+              onClick={showQR}
+              className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
+            >
+              📱 アプリURL QRコード
+            </button>
+          </div>
         </div>
       </div>
 
@@ -581,6 +612,126 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
             }
           }}
           onClose={() => setTeamEditorOpen(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+// =========================================
+// 設定: シーズン管理セクション
+// =========================================
+function SeasonManagementSection({ store }: { store: ReturnType<typeof useStore> }) {
+  const archivable = store.activeTeam && (store.activeTeam.lineups.length > 0 || store.rosterIds.length > 0)
+  const handleArchive = () => {
+    if (!store.activeTeam) {
+      alert('チームが登録されていません')
+      return
+    }
+    const seasonLabel = store.activeTeam.seasonName || '名称未設定シーズン'
+    if (!confirm(`「${seasonLabel}」をアーカイブして保存しますか？\n現在のラインナップはリセットされ、ロスターは引き継がれます。`)) {
+      return
+    }
+    const snap = store.archiveCurrentSeason()
+    if (snap) alert('アーカイブしました。アーカイブタブから確認できます。')
+  }
+  return (
+    <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      <h3 className="text-sm font-semibold text-slate-300">シーズン管理</h3>
+      <div className="text-xs text-slate-500 space-y-1">
+        <div>現在のシーズン: <span className="text-slate-300">{store.activeTeam?.seasonName || '未設定'}</span></div>
+        <div>アーカイブ済: {store.archives.length} 件</div>
+      </div>
+      <button
+        onClick={handleArchive}
+        disabled={!archivable}
+        className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-500 transition-colors text-sm"
+      >
+        現シーズンをアーカイブ
+      </button>
+      <p className="text-[10px] text-slate-600">
+        ※ チーム情報・選手プール・スケジュールはそのまま、現在のラインナップだけリセットされます。
+      </p>
+    </div>
+  )
+}
+
+// =========================================
+// 設定: 選手プール管理セクション
+// =========================================
+function PoolManagementSection({ store }: { store: ReturnType<typeof useStore> }) {
+  const [showAdd, setShowAdd] = useState(false)
+  const [editing, setEditing] = useState<Player | undefined>()
+  const sorted = [...store.pool].sort((a, b) => b.fargoRate - a.fargoRate)
+  const rosterSet = new Set(store.rosterIds)
+  return (
+    <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      <div className="flex items-baseline justify-between">
+        <h3 className="text-sm font-semibold text-slate-300">選手プール管理</h3>
+        <span className="text-[10px] text-slate-500">{store.pool.length} 名 登録</span>
+      </div>
+      <p className="text-[11px] text-slate-500">
+        過去・現役問わず登録した全選手の一覧です。ロスターに含まれている選手には ◉ が付きます。
+      </p>
+      {sorted.length === 0 ? (
+        <p className="text-slate-500 text-xs text-center py-4">プールに選手がいません</p>
+      ) : (
+        <ul className="space-y-1.5 max-h-72 overflow-y-auto">
+          {sorted.map(p => (
+            <li key={p.id} className="bg-slate-900 rounded-lg px-3 py-2 flex items-center gap-2">
+              <span className={`shrink-0 text-xs w-4 ${rosterSet.has(p.id) ? 'text-blue-400' : 'text-slate-700'}`}>
+                {rosterSet.has(p.id) ? '◉' : '○'}
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-sm text-slate-100 truncate">{p.name}</span>
+                  {p.gender === 'female' && (
+                    <span className="text-[10px] bg-pink-900/60 text-pink-300 px-1.5 py-0.5 rounded">女性</span>
+                  )}
+                  {p.isUnder25 && (
+                    <span className="text-[10px] bg-green-900/60 text-green-300 px-1.5 py-0.5 rounded">U25</span>
+                  )}
+                </div>
+              </div>
+              <span className="shrink-0 text-sm font-bold text-slate-300 tabular-nums">{p.fargoRate}</span>
+              <button
+                onClick={() => setEditing(p)}
+                className="shrink-0 text-[10px] px-2 py-1 text-slate-500 hover:text-slate-300 hover:bg-slate-700 rounded transition-colors"
+              >
+                編集
+              </button>
+              <button
+                onClick={() => {
+                  const msg = rosterSet.has(p.id)
+                    ? `${p.name} をプールから完全削除しますか？\nロスターおよび関連ラインナップからも削除されます。`
+                    : `${p.name} をプールから削除しますか？`
+                  if (confirm(msg)) store.deletePlayer(p.id)
+                }}
+                className="shrink-0 text-[10px] px-2 py-1 text-red-500 hover:text-red-400 hover:bg-red-950/30 rounded transition-colors"
+              >
+                削除
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        onClick={() => setShowAdd(true)}
+        className="w-full px-3 py-2 rounded-lg bg-slate-700 text-slate-200 hover:bg-slate-600 transition-colors text-sm"
+      >
+        + プールに選手を追加
+      </button>
+      {showAdd && (
+        <PlayerModal
+          onSave={p => store.addPlayer(p)}
+          onClose={() => setShowAdd(false)}
+        />
+      )}
+      {editing && (
+        <PlayerModal
+          player={editing}
+          onSave={p => store.updatePlayer({ ...editing, ...p })}
+          onClose={() => setEditing(undefined)}
         />
       )}
     </div>
