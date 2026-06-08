@@ -7,6 +7,12 @@ import { TeamView } from './components/TeamView'
 import { ScheduleView } from './components/ScheduleView'
 import { ScheduleImport } from './components/ScheduleImport'
 import { PlayerModal } from './components/PlayerModal'
+import { TeamShareModal } from './components/TeamShareModal'
+import { TeamShareImportDialog } from './components/TeamShareImportDialog'
+import {
+  decodeTeamShare, extractShareFromLocation, clearShareFromLocation,
+  type TeamSharePayload,
+} from './lib/teamShare'
 import {
   HelpSetupGuide, HelpTeamManage, HelpRules,
   HelpScheduleImport, HelpBackup,
@@ -29,6 +35,20 @@ export default function App() {
   const [showInstall, setShowInstall] = useState(false)
   const touchStartX = useRef(0)
   const touchStartY = useRef(0)
+  const [incomingShare, setIncomingShare] = useState<TeamSharePayload | null>(null)
+
+  // URLフラグメントの #share=... からチーム共有データを検出
+  useEffect(() => {
+    const encoded = extractShareFromLocation()
+    if (!encoded) return
+    const payload = decodeTeamShare(encoded)
+    if (payload) {
+      setIncomingShare(payload)
+    } else {
+      alert('共有データの読み込みに失敗しました（不正な形式）')
+      clearShareFromLocation()
+    }
+  }, [])
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -149,6 +169,17 @@ export default function App() {
           <SettingsView store={store} onNavigate={setActiveTab} />
         )}
       </main>
+
+      {incomingShare && (
+        <TeamShareImportDialog
+          payload={incomingShare}
+          store={store}
+          onDone={() => {
+            setIncomingShare(null)
+            clearShareFromLocation()
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -263,9 +294,10 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
   const [teamEditorOpen, setTeamEditorOpen] = useState(false)
   const [helpSection, setHelpSection] = useState<'setup'|'team'|'rules'|'import'|'backup'|null>(null)
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
+  const [showTeamShare, setShowTeamShare] = useState(false)
   const exportedAt = localStorage.getItem('jcl:exported_at')
 
-  const showQR = useCallback(async () => {
+  const showAppUrlQR = useCallback(async () => {
     const url = window.location.origin + window.location.pathname
     const dataUrl = await QRCode.toDataURL(url, { width: 240, margin: 2, color: { dark: '#e2e8f0', light: '#1e293b' } })
     setQrDataUrl(dataUrl)
@@ -557,20 +589,32 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
             <span className="text-[10px] text-slate-600">チーム + ロスター + 今季ラインナップ</span>
           </div>
           <p className="text-[11px] text-slate-500">
-            チームメンバーと共有・統合する用途。詳細は Phase 3 で QR チーム共有に対応します。
+            チームメンバーと共有・統合する用途。受け取り側は QR を読むだけでアプリが開いてインポートダイアログが出ます。
           </p>
           <div className="flex gap-2 flex-wrap">
             <button
-              onClick={showQR}
+              onClick={() => setShowTeamShare(true)}
+              disabled={!store.activeTeam}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-500 transition-colors text-sm"
+            >
+              📱 チーム共有 QR
+            </button>
+            <button
+              onClick={showAppUrlQR}
               className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
             >
-              📱 アプリURL QRコード
+              🔗 アプリURL QR
             </button>
           </div>
         </div>
       </div>
 
-      {/* ====== QRコードモーダル ====== */}
+      {/* ====== チーム共有QRモーダル ====== */}
+      {showTeamShare && (
+        <TeamShareModal store={store} onClose={() => setShowTeamShare(false)} />
+      )}
+
+      {/* ====== アプリURL QRコードモーダル ====== */}
       {qrDataUrl && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
