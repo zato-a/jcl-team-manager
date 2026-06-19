@@ -2,17 +2,24 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import QRCode from 'qrcode'
 import { useStore } from './store/useStore'
 import { COLOR_PALETTE, loadCustomSchedule } from './data/schedule'
-import type { Team, AppSettings } from './types'
+import type { Team, AppSettings, Player } from './types'
 import { TeamView } from './components/TeamView'
 import { ScheduleView } from './components/ScheduleView'
 import { ScheduleImport } from './components/ScheduleImport'
+import { PlayerModal } from './components/PlayerModal'
+import { TeamShareModal } from './components/TeamShareModal'
+import { TeamShareImportDialog } from './components/TeamShareImportDialog'
+import {
+  decodeTeamShare, extractShareFromLocation, clearShareFromLocation,
+  type TeamSharePayload,
+} from './lib/teamShare'
 import {
   HelpSetupGuide, HelpTeamManage, HelpRules,
   HelpScheduleImport, HelpBackup,
 } from './components/HelpModal'
 
-type TabId = 'team' | 'schedule' | 'settings'
-const ALL_TABS: TabId[] = ['team', 'schedule', 'settings']
+type TabId = 'team' | 'schedule' | 'archive' | 'settings'
+const ALL_TABS: TabId[] = ['team', 'schedule', 'archive', 'settings']
 
 export default function App() {
   const store = useStore()
@@ -28,6 +35,20 @@ export default function App() {
   const [showInstall, setShowInstall] = useState(false)
   const touchStartX = useRef(0)
   const touchStartY = useRef(0)
+  const [incomingShare, setIncomingShare] = useState<TeamSharePayload | null>(null)
+
+  // URLフラグメントの #share=... からチーム共有データを検出
+  useEffect(() => {
+    const encoded = extractShareFromLocation()
+    if (!encoded) return
+    const payload = decodeTeamShare(encoded)
+    if (payload) {
+      setIncomingShare(payload)
+    } else {
+      alert('共有データの読み込みに失敗しました（不正な形式）')
+      clearShareFromLocation()
+    }
+  }, [])
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -61,6 +82,7 @@ export default function App() {
   const TAB_LABELS: Record<TabId, string> = {
     team: store.team?.name ?? 'マイチーム',
     schedule: 'スケジュール',
+    archive: 'アーカイブ',
     settings: '設定',
   }
 
@@ -140,10 +162,24 @@ export default function App() {
         {activeTab === 'schedule' && (
           <ScheduleView team={store.team} leagueName={store.settings.leagueName} />
         )}
+        {activeTab === 'archive' && (
+          <ArchiveView store={store} />
+        )}
         {activeTab === 'settings' && (
           <SettingsView store={store} onNavigate={setActiveTab} />
         )}
       </main>
+
+      {incomingShare && (
+        <TeamShareImportDialog
+          payload={incomingShare}
+          store={store}
+          onDone={() => {
+            setIncomingShare(null)
+            clearShareFromLocation()
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -258,9 +294,10 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
   const [teamEditorOpen, setTeamEditorOpen] = useState(false)
   const [helpSection, setHelpSection] = useState<'setup'|'team'|'rules'|'import'|'backup'|null>(null)
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
+  const [showTeamShare, setShowTeamShare] = useState(false)
   const exportedAt = localStorage.getItem('jcl:exported_at')
 
-  const showQR = useCallback(async () => {
+  const showAppUrlQR = useCallback(async () => {
     const url = window.location.origin + window.location.pathname
     const dataUrl = await QRCode.toDataURL(url, { width: 240, margin: 2, color: { dark: '#e2e8f0', light: '#1e293b' } })
     setQrDataUrl(dataUrl)
@@ -314,12 +351,14 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
   function exportData() {
     const exportedAt = new Date().toISOString()
     localStorage.setItem('jcl:exported_at', exportedAt)
+    // v2 全データ + 旧形式の互換フィールド（古いバージョンへの import 用）
+    const v2 = store.exportAll()
     const data = {
-      team:     JSON.parse(localStorage.getItem('jcl:team')     ?? 'null'),
-      players:  JSON.parse(localStorage.getItem('jcl:players')  ?? '[]'),
-      lineups:  JSON.parse(localStorage.getItem('jcl:lineups')  ?? '[]'),
-      settings: JSON.parse(localStorage.getItem('jcl:settings') ?? '{}'),
-      schedule: JSON.parse(localStorage.getItem('jcl:custom_schedule') ?? 'null'),
+      ...v2,
+      // 互換フィールド（v1 形式のバックアップを想定したアプリでも読めるように）
+      team:     v2.activeTeam?.team ?? null,
+      players:  v2.pool,
+      lineups:  v2.activeTeam?.lineups ?? [],
       exportedAt,
     }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
@@ -338,12 +377,24 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
     reader.onload = ev => {
       try {
         const data = JSON.parse(ev.target?.result as string)
-        if (data.team)       localStorage.setItem('jcl:team',            JSON.stringify(data.team))
-        if (data.players)    localStorage.setItem('jcl:players',         JSON.stringify(data.players))
-        if (data.lineups)    localStorage.setItem('jcl:lineups',         JSON.stringify(data.lineups))
-        if (data.settings)   localStorage.setItem('jcl:settings',        JSON.stringify(data.settings))
-        if (data.schedule)   localStorage.setItem('jcl:custom_schedule', JSON.stringify(data.schedule))
-        if (data.exportedAt) localStorage.setItem('jcl:exported_at',     data.exportedAt)
+        if (data.schedule) localStorage.setItem('jcl:custom_schedule', JSON.stringify(data.schedule))
+        if (data.exportedAt) localStorage.setItem('jcl:exported_at', data.exportedAt)
+        if (data.schemaVersion === 2 || data.pool || data.activeTeam || data.archives) {
+          // v2 フォーマット
+          store.importAll({
+            pool: data.pool,
+            activeTeam: data.activeTeam,
+            archives: data.archives,
+            settings: data.settings,
+          })
+        } else {
+          // v1 フォーマットからの互換読み込み
+          const pool = Array.isArray(data.players) ? data.players : []
+          const activeTeam = data.team
+            ? { team: data.team, rosterIds: pool.map((p: { id: string }) => p.id), lineups: data.lineups ?? [], seasonName: '' }
+            : null
+          store.importAll({ pool, activeTeam, settings: data.settings })
+        }
         alert('インポートしました。ページを再読み込みしてください。')
         window.location.reload()
       } catch {
@@ -469,6 +520,12 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         </button>
       </div>
 
+      {/* ====== シーズン管理 ====== */}
+      <SeasonManagementSection store={store} />
+
+      {/* ====== 選手プール管理 ====== */}
+      <PoolManagementSection store={store} />
+
       {/* ====== スケジュールインポート ====== */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-4">
         <h3 className="text-sm font-semibold text-slate-300 flex items-center">
@@ -477,10 +534,13 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         <p className="text-xs text-slate-500">スケジュールPDFを読み込んで更新できます。</p>
         <ScheduleImport
           team={store.team}
+          store={store}
           onTeamRegistered={t => store.setTeam(t)}
           onLeagueName={name => {
             setLeagueName(name)
             store.setSettings({ ...store.settings, leagueName: name.trim() })
+            // シーズン名もアクティブチームに反映
+            store.updateActiveTeam({ seasonName: name.trim() })
           }}
           onSaved={() => {
             sessionStorage.setItem('jcl:activeTab', 'settings')
@@ -489,38 +549,72 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
         />
       </div>
 
-      {/* ====== バックアップ・共有 ====== */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      {/* ====== データ共有 ====== */}
+      <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-4">
         <h3 className="text-sm font-semibold text-slate-300 flex items-center">
-          データのバックアップ・共有<HelpBtn section="backup" />
+          データ共有<HelpBtn section="backup" />
         </h3>
-        <p className="text-xs text-slate-500">データをJSONファイルとしてエクスポートし、チームメンバーと共有できます。</p>
-        {exportedAt && (
-          <p className="text-xs text-slate-500">
-            最終エクスポート: {new Date(exportedAt).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+
+        {/* 全データ */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h4 className="text-xs font-semibold text-slate-400">全データ</h4>
+            <span className="text-[10px] text-slate-600">プール + チーム + アーカイブ + 設定</span>
+          </div>
+          {exportedAt && (
+            <p className="text-[11px] text-slate-500">
+              最終エクスポート: {new Date(exportedAt).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            </p>
+          )}
+          <div className="flex gap-2 flex-wrap">
+            <button
+              onClick={exportData}
+              className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
+            >
+              📥 エクスポート
+            </button>
+            <label className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm cursor-pointer">
+              📤 インポート
+              <input type="file" accept=".json" className="hidden" onChange={importData} />
+            </label>
+          </div>
+        </div>
+
+        <div className="border-t border-slate-700/60" />
+
+        {/* 現在のチーム */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h4 className="text-xs font-semibold text-slate-400">現在のチーム情報</h4>
+            <span className="text-[10px] text-slate-600">チーム + ロスター + 今季ラインナップ</span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            チームメンバーと共有・統合する用途。受け取り側は QR を読むだけでアプリが開いてインポートダイアログが出ます。
           </p>
-        )}
-        <div className="flex gap-2 flex-wrap">
-          <button
-            onClick={exportData}
-            className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
-          >
-            📥 エクスポート
-          </button>
-          <label className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm cursor-pointer">
-            📤 インポート
-            <input type="file" accept=".json" className="hidden" onChange={importData} />
-          </label>
-          <button
-            onClick={showQR}
-            className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
-          >
-            📱 QRコード
-          </button>
+          <div className="flex gap-2 flex-wrap">
+            <button
+              onClick={() => setShowTeamShare(true)}
+              disabled={!store.activeTeam}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-500 transition-colors text-sm"
+            >
+              📱 チーム共有 QR
+            </button>
+            <button
+              onClick={showAppUrlQR}
+              className="px-4 py-2 bg-slate-700 text-slate-300 rounded-lg hover:bg-slate-600 transition-colors text-sm"
+            >
+              🔗 アプリURL QR
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* ====== QRコードモーダル ====== */}
+      {/* ====== チーム共有QRモーダル ====== */}
+      {showTeamShare && (
+        <TeamShareModal store={store} onClose={() => setShowTeamShare(false)} />
+      )}
+
+      {/* ====== アプリURL QRコードモーダル ====== */}
       {qrDataUrl && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
@@ -564,6 +658,247 @@ function SettingsView({ store, onNavigate }: SettingsProps) {
           }}
           onClose={() => setTeamEditorOpen(false)}
         />
+      )}
+    </div>
+  )
+}
+
+// =========================================
+// 設定: シーズン管理セクション
+// =========================================
+function SeasonManagementSection({ store }: { store: ReturnType<typeof useStore> }) {
+  const archivable = store.activeTeam && (store.activeTeam.lineups.length > 0 || store.rosterIds.length > 0)
+  const handleArchive = () => {
+    if (!store.activeTeam) {
+      alert('チームが登録されていません')
+      return
+    }
+    const seasonLabel = store.activeTeam.seasonName || '名称未設定シーズン'
+    if (!confirm(`「${seasonLabel}」をアーカイブして保存しますか？\n現在のラインナップはリセットされ、ロスターは引き継がれます。`)) {
+      return
+    }
+    const snap = store.archiveCurrentSeason()
+    if (snap) alert('アーカイブしました。アーカイブタブから確認できます。')
+  }
+  return (
+    <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      <h3 className="text-sm font-semibold text-slate-300">シーズン管理</h3>
+      <div className="text-xs text-slate-500 space-y-1">
+        <div>現在のシーズン: <span className="text-slate-300">{store.activeTeam?.seasonName || '未設定'}</span></div>
+        <div>アーカイブ済: {store.archives.length} 件</div>
+      </div>
+      <button
+        onClick={handleArchive}
+        disabled={!archivable}
+        className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-500 transition-colors text-sm"
+      >
+        現シーズンをアーカイブ
+      </button>
+      <p className="text-[10px] text-slate-600">
+        ※ チーム情報・選手プール・スケジュールはそのまま、現在のラインナップだけリセットされます。
+      </p>
+    </div>
+  )
+}
+
+// =========================================
+// 設定: 選手プール管理セクション
+// =========================================
+function PoolManagementSection({ store }: { store: ReturnType<typeof useStore> }) {
+  const [showAdd, setShowAdd] = useState(false)
+  const [editing, setEditing] = useState<Player | undefined>()
+  const sorted = [...store.pool].sort((a, b) => b.fargoRate - a.fargoRate)
+  const rosterSet = new Set(store.rosterIds)
+  return (
+    <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 space-y-3">
+      <div className="flex items-baseline justify-between">
+        <h3 className="text-sm font-semibold text-slate-300">選手プール管理</h3>
+        <span className="text-[10px] text-slate-500">{store.pool.length} 名 登録</span>
+      </div>
+      <p className="text-[11px] text-slate-500">
+        過去・現役問わず登録した全選手の一覧です。ロスターに含まれている選手には ◉ が付きます。
+      </p>
+      {sorted.length === 0 ? (
+        <p className="text-slate-500 text-xs text-center py-4">プールに選手がいません</p>
+      ) : (
+        <ul className="space-y-1.5 max-h-72 overflow-y-auto">
+          {sorted.map(p => (
+            <li key={p.id} className="bg-slate-900 rounded-lg px-3 py-2 flex items-center gap-2">
+              <span className={`shrink-0 text-xs w-4 ${rosterSet.has(p.id) ? 'text-blue-400' : 'text-slate-700'}`}>
+                {rosterSet.has(p.id) ? '◉' : '○'}
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-sm text-slate-100 truncate">{p.name}</span>
+                  {p.gender === 'female' && (
+                    <span className="text-[10px] bg-pink-900/60 text-pink-300 px-1.5 py-0.5 rounded">女性</span>
+                  )}
+                  {p.isUnder25 && (
+                    <span className="text-[10px] bg-green-900/60 text-green-300 px-1.5 py-0.5 rounded">U25</span>
+                  )}
+                </div>
+              </div>
+              <span className="shrink-0 text-sm font-bold text-slate-300 tabular-nums">{p.fargoRate}</span>
+              <button
+                onClick={() => setEditing(p)}
+                className="shrink-0 text-[10px] px-2 py-1 text-slate-500 hover:text-slate-300 hover:bg-slate-700 rounded transition-colors"
+              >
+                編集
+              </button>
+              <button
+                onClick={() => {
+                  const msg = rosterSet.has(p.id)
+                    ? `${p.name} をプールから完全削除しますか？\nロスターおよび関連ラインナップからも削除されます。`
+                    : `${p.name} をプールから削除しますか？`
+                  if (confirm(msg)) store.deletePlayer(p.id)
+                }}
+                className="shrink-0 text-[10px] px-2 py-1 text-red-500 hover:text-red-400 hover:bg-red-950/30 rounded transition-colors"
+              >
+                削除
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        onClick={() => setShowAdd(true)}
+        className="w-full px-3 py-2 rounded-lg bg-slate-700 text-slate-200 hover:bg-slate-600 transition-colors text-sm"
+      >
+        + プールに選手を追加
+      </button>
+      {showAdd && (
+        <PlayerModal
+          onSave={p => store.addPlayer(p)}
+          onClose={() => setShowAdd(false)}
+        />
+      )}
+      {editing && (
+        <PlayerModal
+          player={editing}
+          onSave={p => store.updatePlayer({ ...editing, ...p })}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
+    </div>
+  )
+}
+
+// =========================================
+// アーカイブ画面（読み取り専用、Phase 1b プレースホルダ）
+// =========================================
+interface ArchiveViewProps {
+  store: ReturnType<typeof useStore>
+}
+
+function formatJpDate(iso: string): string {
+  const d = new Date(iso)
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
+}
+
+function ArchiveView({ store }: ArchiveViewProps) {
+  const archives = store.archives
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const selected = archives.find(a => a.id === selectedId) ?? null
+
+  return (
+    <div className="space-y-4 max-w-2xl">
+      <div className="flex items-baseline justify-between">
+        <h2 className="text-base font-semibold text-slate-300">
+          アーカイブ <span className="text-slate-500 font-normal">({archives.length}件)</span>
+        </h2>
+        <span className="text-xs text-slate-500">読み取り専用</span>
+      </div>
+
+      {archives.length === 0 ? (
+        <div className="text-center py-12 text-slate-500 border border-dashed border-slate-700 rounded-xl">
+          <p>アーカイブされたシーズンはありません</p>
+          <p className="text-xs mt-2">設定 &gt; シーズン管理 から現在のシーズンをアーカイブできます</p>
+        </div>
+      ) : (
+        <ul className="space-y-2">
+          {archives.map(a => (
+            <li key={a.id} className="bg-slate-800 rounded-xl border border-slate-700 p-4">
+              <div className="flex items-baseline justify-between mb-2">
+                <span className="font-medium text-slate-100">{a.seasonName || '名称未設定'}</span>
+                <span className="text-xs text-slate-500">{formatJpDate(a.archivedAt)}</span>
+              </div>
+              <div className="text-xs text-slate-400 space-y-0.5">
+                <div>チーム: {a.team.name}</div>
+                <div>選手: {a.players.length}名 / ラインナップ: {a.lineups.length}件</div>
+              </div>
+              <button
+                onClick={() => setSelectedId(a.id)}
+                className="mt-3 text-xs px-3 py-1.5 rounded-lg bg-slate-700 text-slate-200 hover:bg-slate-600 transition-colors"
+              >
+                詳細を見る
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {selected && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4"
+          onClick={() => setSelectedId(null)}
+        >
+          <div
+            className="bg-slate-800 rounded-t-2xl sm:rounded-2xl w-full sm:max-w-lg max-h-[90vh] overflow-y-auto border-t sm:border border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="sticky top-0 bg-slate-800 border-b border-slate-700 px-4 py-3 flex items-center justify-between">
+              <h3 className="font-semibold text-slate-100 truncate">{selected.seasonName}</h3>
+              <button
+                onClick={() => setSelectedId(null)}
+                className="px-2 py-1 text-slate-400 hover:text-slate-200"
+                aria-label="閉じる"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 space-y-4 text-sm">
+              <div>
+                <div className="text-xs text-slate-500 mb-1">チーム</div>
+                <div className="text-slate-200">{selected.team.name}</div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500 mb-1">選手 ({selected.players.length}名)</div>
+                <ul className="space-y-1">
+                  {selected.players.map(p => (
+                    <li key={p.id} className="flex justify-between bg-slate-900 rounded px-3 py-1.5">
+                      <span className="text-slate-200">{p.name}</span>
+                      <span className="font-mono tabular-nums text-slate-400">{p.fargoRate}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500 mb-1">ラインナップ ({selected.lineups.length}件)</div>
+                {selected.lineups.length === 0 ? (
+                  <p className="text-slate-500 text-xs">記録なし</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {selected.lineups.map(l => {
+                      const names = l.playerIds
+                        .map(id => selected.players.find(p => p.id === id)?.name ?? '?')
+                        .join('、')
+                      return (
+                        <li key={l.id} className="bg-slate-900 rounded px-3 py-2 text-xs">
+                          <div className="text-slate-400 mb-1">
+                            {l.result === 'win' ? '勝' : l.result === 'loss' ? '負' : l.result === 'draw' ? '分' : '—'}
+                            {l.penalty > 0 && <span className="text-red-400 ml-2">-{l.penalty}pt</span>}
+                            {l.bonus > 0 && <span className="text-green-400 ml-2">+{l.bonus}pt</span>}
+                          </div>
+                          <div className="text-slate-200">{names}</div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

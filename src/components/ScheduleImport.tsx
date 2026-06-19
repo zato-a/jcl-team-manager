@@ -2,6 +2,7 @@ import { useState, useRef } from 'react'
 import type { Team } from '../types'
 import { loadCustomSchedule, saveCustomSchedule, clearCustomSchedule } from '../data/schedule'
 import type { ScheduleMatch } from '../types'
+import type { Store } from '../store/useStore'
 
 // =========================================
 // PDF テキスト抽出
@@ -132,12 +133,13 @@ function collectTeamNames(rows: RowState[]): string[] {
 // =========================================
 interface Props {
   team: Team | null
+  store: Store
   onTeamRegistered: (team: Team) => void
   onSaved: () => void
   onLeagueName?: (name: string) => void
 }
 
-export function ScheduleImport({ team, onTeamRegistered, onSaved, onLeagueName }: Props) {
+export function ScheduleImport({ team, store, onTeamRegistered, onSaved, onLeagueName }: Props) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [rows, setRows] = useState<RowState[]>([])
   const [loading, setLoading] = useState(false)
@@ -165,7 +167,24 @@ export function ScheduleImport({ team, onTeamRegistered, onSaved, onLeagueName }
       location: r.location,
       isPlayoff: r.isPlayoff,
     }))
-    localStorage.removeItem('jcl:lineups')
+
+    // 既存シーズンのラインナップがある場合、アーカイブ確認
+    const existingLineups = store.activeTeam?.lineups.length ?? 0
+    if (existingLineups > 0) {
+      const seasonName = store.activeTeam?.seasonName || '現在のシーズン'
+      const shouldArchive = confirm(
+        `新しいスケジュールを読み込む前に「${seasonName}」をアーカイブしますか？\n` +
+        `\n` +
+        `OK: アーカイブして新スケジュールを読み込む（${existingLineups}試合のラインナップ保存）\n` +
+        `キャンセル: アーカイブせず中止`,
+      )
+      if (!shouldArchive) return
+      store.archiveCurrentSeason()
+    } else {
+      // 既存ラインナップなし: 念のためクリア
+      if (store.activeTeam) store.updateActiveTeam({ lineups: [] })
+    }
+
     saveCustomSchedule(matches)
     onSaved()
   }
